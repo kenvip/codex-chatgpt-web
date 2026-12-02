@@ -3882,7 +3882,7 @@ export class ChatGptBrowserWorker {
         const selected = await selectChatGptModelFamily(activation, "5.6", () => activateChatGptEffortMenu(page, control));
         account = await readChatGptEffortCapabilities(selected, { signal: abortSignal });
       } finally {
-        await page.keyboard.press("Escape").catch(() => {});
+        await page.keyboard?.press("Escape").catch(() => {});
       }
     }
     // Core smoke runs before the optional MCP connector is configured, so it must remain a
@@ -3916,6 +3916,27 @@ export class ChatGptBrowserWorker {
     const composer = await this.activeComposer(page);
     const composerForm = composer.locator("xpath=ancestor::form[1]");
     const input = composerForm.locator('input[data-testid="upload-photos-input"], input[type="file"][multiple]:not([accept])');
+    // ChatGPT silently ignores programmatic file input while its upload quota is exhausted;
+    // the attach menu is the only place that says so. Fail fast instead of hanging 120s.
+    const limitText = await (async () => {
+      try {
+        const plus = composerForm.locator('button[aria-label*="Add files" i], button[data-testid="composer-plus-btn"]').first();
+        await plus.click({ timeout: 3_000 });
+        const text = await page.locator('[role="menu"], [role="dialog"], [data-radix-popper-content-wrapper]')
+          .allInnerTexts().then(parts => parts.join(" ").replace(/\s+/g, " "));
+        await page.keyboard?.press("Escape").catch(() => {});
+        return /upload limit reached/i.test(text) ? text.match(/Upload limit reached[^]{0,60}/i)?.[0] ?? "Upload limit reached" : undefined;
+      } catch {
+        await page.keyboard?.press("Escape").catch(() => {});
+        return undefined;
+      }
+    })();
+    if (limitText) {
+      throw new ChatGptWebAdapterError(
+        `ChatGPT has reached its file-upload limit (${limitText.trim()}). Wait until the limit clears before retrying. The original prompt and attachments were preserved.`,
+        { status: 429, errorType: "rate_limit_error", code: "upload_quota_exceeded", retryable: false },
+      );
+    }
     await input.waitFor({ state: "attached", timeout: 20_000 });
     const uploads = await observeChatGptAttachmentUploads(page, files.map(file => file.name));
     const previewWait = new AbortController();
@@ -4879,7 +4900,10 @@ export class ChatGptBrowserWorker {
       } = checkChatGptWebTransport(prepared, turn.modelId, requestedMode, browserCapabilities, turn.modelFamily, transactionId);
       // A large final commit is attached as a file, as ChatGPT does for a pasted long message.
       // Inline insertion never gets that conversion and is rejected as "too long" at high effort.
-      const finalAsFile = prepared.multipart
+      // Opt-in (CHATGPT_WEB_FINAL_PART_AS_FILE=1): every attachment spends ChatGPT upload quota,
+      // which locks the account out once the fleet exhausts it. Inline parts are the default.
+      const finalAsFile = process.env.CHATGPT_WEB_FINAL_PART_AS_FILE === "1"
+        && prepared.multipart
         && inlineFinalPrompt.length > CHATGPT_FINAL_PART_FILE_MIN_CHARS
         && prepared.images.length + (prepared.skillFiles?.length ?? 0) < CHATGPT_MAX_INPUT_IMAGES
         ? splitChatGptWebMultipartFinalPartFile(prepared.multipart, transactionId)
