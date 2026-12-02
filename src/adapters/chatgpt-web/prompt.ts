@@ -310,7 +310,7 @@ function plainMessageText(message: CodexMessage): string | undefined {
 }
 
 /** Mirrors codex-rs COMPACT_USER_MESSAGE_MAX_TOKENS (20k tokens, ~4 chars/token). */
-export const CHATGPT_RETAINED_USER_CHAR_BUDGET = 80_000;
+export const CHATGPT_RETAINED_USER_CHAR_BUDGET = 40_000;
 
 function messageCharCount(message: CodexMessage): number {
   if (typeof message.content === "string") return message.content.length;
