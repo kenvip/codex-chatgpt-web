@@ -81,6 +81,7 @@ import {
   disabledRowTooltip,
   chatGptLockedEffortPanel,
   waitForChatGptEffortRange,
+  waitForChatGptFamilyOnlyPicker,
   CHATGPT_EFFORT_SLIDER_CONTAINER_SELECTOR,
   activateChatGptEffortMenu,
   readChatGptEffortSnapshot,
@@ -568,6 +569,8 @@ type SelectedChatGptWebModelMode = ChatGptWebModelMode & {
   modelFamily?: "5.6" | "6" | "6.2";
   selection?: { url: string; label: string };
   lockedInstant?: true;
+  /** The picker exposes no effort control; the family row is the only selectable setting. */
+  familyOnly?: true;
   usageModel?: ChatGptUsageModel;
 };
 
@@ -2212,11 +2215,33 @@ export class ChatGptBrowserWorker {
     try {
       const ready = await Promise.race([
         waitForChatGptEffortRange(activation, 70_000, waitAbort.signal),
+        waitForChatGptFamilyOnlyPicker(activation, 4_000, waitAbort.signal),
         chatGptRateLimitDialog(page).waitFor({ state: "visible", timeout: 70_000, signal: waitAbort.signal }).then(() => "rate-limit" as const),
         chatGptExpiredSessionAlert(page).waitFor({ state: "visible", timeout: 70_000, signal: waitAbort.signal }).then(() => "session-expired" as const),
       ]);
       if (ready === "rate-limit") await throwIfChatGptRateLimitDialog(page);
       if (ready === "session-expired") await throwIfChatGptSessionFailureAlert(page);
+      if (ready === "family-only") {
+        const url = page.url();
+        if (modelFamily) {
+          const option = await chatGptModelOption(activation.menu, {
+            version: modelFamily, name: modelFamily === "6" && mode.effort === "max" ? "astra" : "sol",
+          });
+          if (await option.count() !== 1) throw chatGptModelControlUnavailableAdapterError(
+            `ChatGPT picker has no unique row for model ${modelFamily}`,
+          );
+          if (await option.getAttribute("aria-checked") !== "true") await option.click({ timeout: 5_000 });
+        }
+        if (await currentEffort.getAttribute("aria-expanded") === "true") await page.keyboard.press("Escape");
+        await settleChatGptUi();
+        const label = (await currentEffort.innerText()).trim();
+        const selected: SelectedChatGptWebModelMode = {
+          ...mode, ...(modelFamily ? { modelFamily } : {}), selection: { url, label }, familyOnly: true,
+          ...(trackUsage ? { usageModel: "other" as const } : {}),
+        };
+        await this.assertSelectedEffort(page, selected);
+        return selected;
+      }
       if (ready === "locked") {
         await throwIfChatGptRateLimitDialog(page);
         await throwIfChatGptSessionFailureAlert(page);
@@ -2357,7 +2382,14 @@ export class ChatGptBrowserWorker {
     if (verifyFamily && mode.modelFamily && mode.uiEffortIndex !== null) {
       const menu = await activateChatGptEffortMenu(page, control);
       try {
-        if (mode.lockedInstant) {
+        if (mode.familyOnly) {
+          const option = await chatGptModelOption(menu.menu, {
+            version: mode.modelFamily, name: mode.modelFamily === "6" && mode.effort === "max" ? "astra" : "sol",
+          });
+          if (await option.count() !== 1 || await option.getAttribute("aria-checked") !== "true") {
+            throw chatGptModelControlUnavailableAdapterError("ChatGPT did not retain the selected model family");
+          }
+        } else if (mode.lockedInstant) {
           if ((mode.modelFamily !== "6" && mode.modelFamily !== "6.2")
             || !await hasConfirmedLockedInstant(menu, mode.modelFamily)) {
             throw unconfirmedLockedInstantError();
@@ -5107,9 +5139,27 @@ export class ChatGptBrowserWorker {
       };
 
       const acknowledgedStages: ChatGptAcknowledgedMultipartStage[] = [];
-      if (prepared.multipart && multipartStages) {
-        for (let index = 0; index < multipartStages.length; index += 1) {
-          const stage = multipartStages[index]!;
+      // In a new Project chat ChatGPT offers only the model family on the first message and exposes
+      // the effort control from the second one. When a non-default effort is requested, spend a tiny
+      // acknowledged primer message so the real prompt is sent after the effort can be selected.
+      // A multipart stage is sized for the staging effort's message limit, which the picker cannot
+      // confirm before the first message, so a primer always precedes the staged parts.
+      const primerNeeded = mode.familyOnly === true && !reuseConversation
+        && (prepared.multipart !== undefined || requestedMode.effort !== "medium");
+      const primerOffset = primerNeeded && prepared.multipart ? 1 : 0;
+      let sendStages: readonly ChatGptWebMultipartStage[] | undefined = prepared.multipart ? multipartStages : undefined;
+      if (primerNeeded) {
+        const token = `CODEX_PRIMER_ACK ${randomUUID()}`;
+        sendStages = [{
+          text: `Reply with exactly ${token} and nothing else.`,
+          acknowledgement: token,
+          sha256: "",
+        }, ...(sendStages ?? [])];
+        console.info(`[chatgpt-web] family_only_primer ${JSON.stringify({ traceId: turn.traceId, effort: requestedMode.effort })}`);
+      }
+      if (sendStages && (prepared.multipart || primerNeeded)) {
+        for (let index = 0; index < sendStages.length; index += 1) {
+          const stage = sendStages[index]!;
           // Each acknowledgement can replace the picker controls. Establish a fresh model/effort
           // proof for the next physical submission, retaining family selection and usage evidence.
           if (index > 0) mode = await this.runStage(
@@ -5117,9 +5167,9 @@ export class ChatGptBrowserWorker {
             browserStageTimeouts.effortSelection, selectStagingMode,
           );
           console.info(`[chatgpt-web] multipart_stage_prepared ${JSON.stringify({
-            traceId: turn.traceId, part: index + 1, total: prepared.multipart.parts.length,
+            traceId: turn.traceId, part: index + 1, total: sendStages.length,
             effort: mode.effort, modelFamily: mode.modelFamily,
-            messageChars: stage.text.length, estimatedMessageTokens: stageMessageTokens[index],
+            messageChars: stage.text.length, estimatedMessageTokens: stageMessageTokens?.[index - primerOffset],
           })}`);
           let stageBaseline = await this.captureSubmissionBaseline(page, stage.text, acknowledgedStages);
           await this.runStage(
@@ -5165,7 +5215,7 @@ export class ChatGptBrowserWorker {
             ),
           );
           console.info(
-            `[chatgpt-web] browser turn ${turn.traceId} multipart part ${index + 1}/${prepared.multipart.parts.length} submission accepted evidence=${evidence}`,
+            `[chatgpt-web] browser turn ${turn.traceId} multipart part ${index + 1}/${sendStages.length} submission accepted evidence=${evidence}`,
           );
           const acknowledgedResponse = await this.runStage(
             turn.traceId,
@@ -5216,11 +5266,11 @@ export class ChatGptBrowserWorker {
             identities: [acknowledgedResponse.identity],
           });
           await diagnostics.capture(page, `multipart-stage-${index + 1}-acknowledged`);
-          await turn.onMultipartStageAcknowledged?.(index + 1);
+          if (index >= primerOffset) await turn.onMultipartStageAcknowledged?.(index + 1 - primerOffset);
         }
         // The first saved message changes / to /c/<id>. Re-prove the selection on
         // that conversation even when staging and final effort are identical.
-        if (mode.effort !== requestedMode.effort || (mode.selection && mode.selection.url !== page.url())) {
+        if (mode.familyOnly || mode.effort !== requestedMode.effort || (mode.selection && mode.selection.url !== page.url())) {
           mode = await this.runStage(
             turn.traceId,
             "final_part_effort_selection",

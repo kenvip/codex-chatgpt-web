@@ -252,6 +252,30 @@ export async function waitForChatGptEffortRange(
   }
 }
 
+/**
+ * 2026-12-10: the picker can open with only the model-family rows (for example "6.2", "6",
+ * "GPT-5.6") and no slider or effort rows. Resolve only after that menu stays slider-free for
+ * `settleMs`, so a menu that is still hydrating its slider is never mistaken for this layout.
+ * Never resolves otherwise; callers race it against the slider/locked waits.
+ */
+export async function waitForChatGptFamilyOnlyPicker(
+  { menu }: ChatGptEffortActivation, settleMs: number, signal: AbortSignal,
+): Promise<"family-only"> {
+  const sliderSelector = `[role="slider"], ${CHATGPT_EFFORT_SLIDER_CONTAINER_SELECTOR}`;
+  const rows = menu.locator(CHATGPT_EFFORT_ITEM_SELECTOR);
+  await rows.first().waitFor({ state: "visible", timeout: 0, signal });
+  const stableSince = { at: Date.now() };
+  while (!signal.aborted) {
+    const familyOnly = await menu.locator(sliderSelector).count() === 0
+      && await menu.locator(`${CHATGPT_EFFORT_ITEM_SELECTOR}[aria-disabled="true"]`).count() === 0
+      && await rows.count() > 0;
+    if (!familyOnly) stableSince.at = Date.now();
+    else if (Date.now() - stableSince.at >= settleMs) return "family-only";
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return await new Promise<never>(() => {});
+}
+
 export const CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR =
   `:is(${CHATGPT_EFFORT_SLIDER_CONTAINER_SELECTOR}):not([inert] *, [aria-hidden="true"] *)`;
 

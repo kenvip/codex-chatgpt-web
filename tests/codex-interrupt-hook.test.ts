@@ -7,6 +7,7 @@ import {
   codexInterruptHookCommand,
   codexInterruptHookHash,
   installCodexInterruptHook,
+  healMissingCodexInterruptHook,
   installCodexInterruptHookCommand,
   restoreCodexInterruptHook,
   verifyCodexInterruptHook,
@@ -356,4 +357,21 @@ test("accepts a literal-quoted trust-state key while preserving another config p
       expect(() => verifyCodexInterruptHook(changed, journal)).toThrow("changed after setup");
     }
   }
+});
+
+test("a dropped hook group is healed when the trust entry survived, and nothing else is", () => {
+  const base = 'model = "x"\n\n[tui]\nflag = true\n';
+  const { text, installed } = installCodexInterruptHookCommand(base, "/fixture/config.toml", "hook-command");
+  const start = text.indexOf("# Managed by");
+  const stateAt = text.indexOf("[hooks.state.");
+  const stripped = text.slice(0, start) + text.slice(stateAt);
+  expect(stripped).not.toContain("hooks.Interrupt");
+  const healed = healMissingCodexInterruptHook(stripped, installed);
+  expect(healed).toBeDefined();
+  verifyCodexInterruptHook(healed!, installed);
+  expect(restoreCodexInterruptHook(healed!, installed).trim()).toBe(base.trim());
+  // Already present, changed trust entry, or never installed: left to the strict checks.
+  expect(healMissingCodexInterruptHook(text, installed)).toBeUndefined();
+  expect(healMissingCodexInterruptHook(stripped.replace(installed.trustedHash, "sha256:other"), installed)).toBeUndefined();
+  expect(healMissingCodexInterruptHook(base, installed)).toBeUndefined();
 });

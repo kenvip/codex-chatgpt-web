@@ -368,6 +368,41 @@ function locateCodexInterruptHook(text: string, installed: InstalledCodexInterru
   return merged;
 }
 
+/**
+ * The Codex app rewrites config.toml on startup and can drop hook groups it does not
+ * model, while leaving the matching hooks.state trust entry. When exactly that happened
+ * (hooks.Interrupt entirely absent, the launcher's trust entry intact and unchanged),
+ * re-insert the journaled group from the exact journal fragment. Anything else returns
+ * undefined so the strict fail-closed checks still apply.
+ */
+export function healMissingCodexInterruptHook(text: string, installed: InstalledCodexInterruptHook): string | undefined {
+  try {
+    if (installed.groupIndex !== 0 || managedMarkerCount(text) !== 0) return undefined;
+    if (codexInterruptHookHash(installed.command) !== installed.trustedHash) return undefined;
+    const document = parseHookDocument(text);
+    if (document.hooks?.Interrupt !== undefined) return undefined;
+    const state = document.hooks?.state?.[installed.stateKey];
+    const equal = (left: unknown, right: unknown) => JSON.stringify(canonicalJson(left)) === JSON.stringify(canonicalJson(right));
+    const expectedState = { trusted_hash: installed.trustedHash };
+    if (!equal(state, expectedState) && !equal(state, { ...expectedState, enabled: true })) return undefined;
+    const stateStart = installed.fragment.indexOf("[hooks.state.");
+    if (stateStart < 0) return undefined;
+    const group = installed.fragment.slice(0, stateStart).replace(/^(?:\r\n|\n|\r)+/, "");
+    if (!group.startsWith(MANAGED_INTERRUPT_HOOK_START)) return undefined;
+    const ast = parseTOML(text.replace(/\r(?!\n)/g, "\n"), { tomlVersion: "1.0" });
+    const tables = ast.body[0].body.filter((node): node is AST.TOMLTable => node.type === "TOMLTable"
+      && node.resolvedKey.length === 3 && node.resolvedKey[0] === "hooks" && node.resolvedKey[1] === "state"
+      && node.resolvedKey[2] === installed.stateKey);
+    if (tables.length !== 1) return undefined;
+    const at = tables[0]!.range[0];
+    const healed = text.slice(0, at) + group + text.slice(at);
+    locateCodexInterruptHook(healed, installed);
+    return healed;
+  } catch {
+    return undefined;
+  }
+}
+
 export function verifyCodexInterruptHook(text: string, installed: InstalledCodexInterruptHook): void {
   locateCodexInterruptHook(text, installed);
 }

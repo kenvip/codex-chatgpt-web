@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import type { AppConfig } from "./config";
 import { getConfigPath, loadConfig, saveConfig } from "./config";
-import { installCodexInterruptHook, installCodexInterruptHookCommand } from "./codex-interrupt-hook";
+import { healMissingCodexInterruptHook, installCodexInterruptHook, installCodexInterruptHookCommand } from "./codex-interrupt-hook";
 import {
   CODEX_REALTIME_WEBRTC_CALL_BASE_URL,
   getCodexConfigPath,
@@ -387,6 +387,17 @@ export function deactivateCodexIntegration(options: { forRuntimeRecovery?: boole
   return { changed: true, active: false };
 }
 
+// The Codex app can drop the hook group when it rewrites config.toml at startup. Re-insert the
+// exact journaled group when only that happened; every other divergence stays fail-closed.
+function healInterruptHookFile(journal: AnyCodexIntegrationJournal): string | undefined {
+  if (journal.version !== 10 || !journal.active || !existsSync(journal.configPath)) return undefined;
+  const current = readFileSync(journal.configPath, "utf8");
+  const healed = healMissingCodexInterruptHook(current, journal.interruptHook);
+  if (healed === undefined) return undefined;
+  writeFileSnapshot(snapshotFile(journal.configPath, { followSymlink: true }), healed);
+  return healed;
+}
+
 export function activateCodexIntegration(options: { recoveryOnly?: boolean } = {}): SetCodexIntegrationActiveResult {
   const existing = readJournal();
   if (!existing) throw new Error("Codex integration is not installed");
@@ -395,7 +406,7 @@ export function activateCodexIntegration(options: { recoveryOnly?: boolean } = {
   }
   assertJournalTargetsConfig(existing, getCodexConfigPath());
   if (!existsSync(existing.configPath)) throw new Error(`Codex config is missing: ${existing.configPath}`);
-  const current = readFileSync(existing.configPath, "utf8");
+  const current = healInterruptHookFile(existing) ?? readFileSync(existing.configPath, "utf8");
   if (existing.version === 10 && existing.active) {
     verifyInstalledRoute(current, existing);
     return { changed: false, active: true };
@@ -514,7 +525,7 @@ export function inspectCodexIntegration(): {
   if (journal) {
     try {
       assertJournalTargetsConfig(journal, getCodexConfigPath());
-      const text = readFileSync(journal.configPath, "utf8");
+      const text = healInterruptHookFile(journal) ?? readFileSync(journal.configPath, "utf8");
       if ((journal.version === 4 || journal.version === 5 || journal.version === 6 || journal.version === 7 || journal.version === 8 || journal.version === 9 || journal.version === 10) && !journal.active) {
         verifyRestoredRoute(text, journal);
       }
