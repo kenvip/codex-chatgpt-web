@@ -3968,7 +3968,18 @@ export class ChatGptBrowserWorker {
         // ChatGPT's network-confirmed upload is authoritative; the preview tile is a secondary
         // DOM check whose markup changes between composer variants (e.g. inside Projects). Once
         // every upload is confirmed, give previews a short grace and then rely on the send button.
-        await withBrowserTurnAbort(uploads.wait(abortSignal), abortSignal);
+        // The network-level confirmation can be missed on a very heavy page (or a changed
+        // ChatGPT stream). After a soft deadline fall back to the DOM: previews are checked
+        // below and the send button stays disabled until ChatGPT finishes processing.
+        let softTimer: ReturnType<typeof setTimeout> | undefined;
+        const confirmed = await withBrowserTurnAbort(Promise.race([
+          uploads.wait(abortSignal).then(() => true),
+          new Promise<boolean>(resolveSoft => { softTimer = setTimeout(() => resolveSoft(false), 40_000); }),
+        ]), abortSignal).finally(() => clearTimeout(softTimer));
+        if (!confirmed) {
+          uploads.throwIfFailed();
+          console.warn(`[chatgpt-web] upload confirmation not observed (${uploads.completedCount}/${files.length}); falling back to DOM readiness`);
+        }
         await withBrowserTurnAbort(Promise.race([
           Promise.all(previews),
           new Promise<void>(resolveGrace => setTimeout(resolveGrace, 10_000)),
