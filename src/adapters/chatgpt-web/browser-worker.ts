@@ -1539,7 +1539,7 @@ class ChatGptBrowserDiagnostics {
                       "contenteditable", "placeholder", "autofocus", "disabled", "readonly",
                     ].map(name => [name, element.hasAttribute(name)])),
                     inForm: Boolean(element.closest("form")),
-                    inComposerForm: Boolean(element.closest("form[data-chatgpt-composer]")),
+                    inComposerForm: Boolean(element.closest("form")),
                     focused: element === document.activeElement,
                   }))
                 : [],

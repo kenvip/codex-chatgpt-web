@@ -6,7 +6,7 @@ export const CHATGPT_COMPOSER_VARIANTS = {
   // Tracked since 2026-07-28 (17ff8f1); the original rollout date is unknown.
   lexical: '[data-testid="prompt-textarea"], #prompt-textarea, [contenteditable="true"][data-lexical-editor="true"]',
   // 2026-09-25 (2933410): markdown editor owned by the composer form.
-  markdown: 'form[data-chatgpt-composer] [data-composer-markdown][contenteditable="true"][role="textbox"]',
+  markdown: 'form [data-composer-markdown][contenteditable="true"][role="textbox"]',
 } as const;
 export const CHATGPT_COMPOSER_SELECTOR = Object.values(CHATGPT_COMPOSER_VARIANTS).join(", ");
 /** Resolve only inside the verified composer's form; multiple submitters are an error. */
@@ -33,7 +33,7 @@ const CHATGPT_STOP_ICON_PATH = "M4.5 5.75C4.5 5.05964 5.05964 4.5 5.75 4.5H14.25
 export const CHATGPT_STOP_VARIANTS = {
   testId: '[data-testid="stop-button"]',
   // 2026-10-09 (844a82e); tests/fixtures/chatgpt-composer-stop.html.
-  primaryAction: `form[data-chatgpt-composer] button[type="button"].size-token-button-composer:has(svg.icon-primary-action > path[d="${CHATGPT_STOP_ICON_PATH}"])`,
+  primaryAction: `form button[type="button"].size-token-button-composer:has(svg.icon-primary-action > path[d="${CHATGPT_STOP_ICON_PATH}"])`,
 } as const;
 export const CHATGPT_STOP_BUTTON_SELECTOR = Object.values(CHATGPT_STOP_VARIANTS).join(", ");
 // Captured Luna Think control (2026-09-08). The brain glyph's opening contour,
