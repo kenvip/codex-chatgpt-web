@@ -3969,12 +3969,12 @@ export class ChatGptBrowserWorker {
         // DOM check whose markup changes between composer variants (e.g. inside Projects). Once
         // every upload is confirmed, give previews a short grace and then rely on the send button.
         // The network-level confirmation can be missed on a very heavy page (or a changed
-        // ChatGPT stream). After a soft deadline fall back to the DOM: previews are checked
+        // ChatGPT stream). After a short soft deadline fall back to the DOM: previews are checked
         // below and the send button stays disabled until ChatGPT finishes processing.
         let softTimer: ReturnType<typeof setTimeout> | undefined;
         const confirmed = await withBrowserTurnAbort(Promise.race([
           uploads.wait(abortSignal).then(() => true),
-          new Promise<boolean>(resolveSoft => { softTimer = setTimeout(() => resolveSoft(false), 40_000); }),
+          new Promise<boolean>(resolveSoft => { softTimer = setTimeout(() => resolveSoft(false), 8_000); }),
         ]), abortSignal).finally(() => clearTimeout(softTimer));
         if (!confirmed) {
           uploads.throwIfFailed();
